@@ -57,7 +57,8 @@ jobs:
           [ "$(printf '%s\n' "$needs" GLIBC_2.39 | sort -V | tail -1)" = GLIBC_2.39 ]
           readelf -d out/scx_lavd | grep NEEDED
           # the options SteamOS 0.4.5 starts it with
-          for o in pinned-slice-us lb-local-dsq-util-pct; do out/scx_lavd --help | grep -q -- "--$o" || { echo "no --$o"; exit 1; }; done
+          out/scx_lavd --help > help.txt
+          for o in pinned-slice-us lb-local-dsq-util-pct; do grep -q -- "--$o" help.txt || { echo "no --$o"; exit 1; }; done
           (cd out && sha256sum scx_lavd | tee SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
