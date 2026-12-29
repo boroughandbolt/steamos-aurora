@@ -1,0 +1,8 @@
+# The CPU scheduler SteamOS starts (scx.service runs scx_lavd with the options
+# in /etc/default/scx). SteamOS 0.4.5 has 1.1.2 from July. 1.1.4 and 1.1.5 place
+# a game's busy threads better on processors with fast and slow cores:
+# sched-ext/scx#3854 (a waking thread goes where it finishes sooner) and #4003
+# (the clock follows waiting threads and threads with a deadline).
+# .github/workflows/scheduler.yml builds it.
+SCX_VERSION=1.1.5
+SCX_COMMIT=9e28779f65603bbab06b62392089adc96b9bcc65

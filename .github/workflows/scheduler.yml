@@ -1,0 +1,66 @@
+name: Scheduler
+# Builds scx_lavd from scheduler/sources for SteamOS on ARM. The runner has the
+# same glibc as SteamOS 0.4.5 (2.39), so the program runs there as it is.
+on:
+  push:
+    branches: [steamos/scx]
+    paths: ['scheduler/**', '.github/workflows/scheduler.yml']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  scx_lavd:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang-19 llvm-19 lld-19 libelf-dev zlib1g-dev libseccomp-dev libssl-dev protobuf-compiler pkg-config
+          command -v rustup >/dev/null || { curl --proto '=https' --tlsv1.2 -sSfL https://sh.rustup.rs | sh -s -- -y --profile minimal; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
+      - name: Source
+        run: |
+          set -euo pipefail
+          . scheduler/sources
+          git init -q scx
+          git -C scx remote add origin https://github.com/sched-ext/scx
+          git -C scx fetch -q --depth 1 origin "$SCX_COMMIT"
+          git -C scx -c advice.detachedHead=false checkout -q FETCH_HEAD
+          [ "$(git -C scx rev-parse HEAD)" = "$SCX_COMMIT" ]
+          grep -qx "version = \"$SCX_VERSION\"" scx/scheds/rust/scx_lavd/Cargo.toml
+      - name: Build
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cd scx
+          rm -f rust-toolchain.toml
+          export BPF_CLANG=clang-19 LIBCLANG_PATH=/usr/lib/llvm-19/lib PATH=/usr/lib/llvm-19/bin:$PATH
+          rustc +stable --version; clang --version | head -1
+          cargo +stable build --release --locked -p scx_lavd
+      - name: Does it fit SteamOS?
+        run: |
+          set -euo pipefail
+          . scheduler/sources
+          mkdir out
+          llvm-objcopy-19 --strip-debug scx/target/release/scx_lavd out/scx_lavd
+          file out/scx_lavd
+          out/scx_lavd --version | tee out/version.txt
+          grep -q "$SCX_VERSION" out/version.txt
+          needs=$(objdump -T out/scx_lavd | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          echo "needs $needs"
+          [ "$(printf '%s\n' "$needs" GLIBC_2.39 | sort -V | tail -1)" = GLIBC_2.39 ]
+          readelf -d out/scx_lavd | grep NEEDED
+          # the options SteamOS 0.4.5 starts it with
+          for o in pinned-slice-us lb-local-dsq-util-pct; do out/scx_lavd --help | grep -q -- "--$o" || { echo "no --$o"; exit 1; }; done
+          (cd out && sha256sum scx_lavd | tee SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scx_lavd
+          path: out
+          if-no-files-found: error
