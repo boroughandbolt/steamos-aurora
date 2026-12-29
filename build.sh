@@ -1,8 +1,8 @@
 #!/bin/bash
-# build.sh RECIPE OUT [PATCH]: builds only ntdll.dll with Aurora's recipe for
-# this Proton, from the same checked sources, optionally with one more patch.
+# build.sh RECIPE OUT [PATCH...]: builds only ntdll.dll with Aurora's recipe for
+# this Proton, from the same checked sources, optionally with more patches.
 set -eo pipefail
-recipe=$(realpath "$1"); out=$(realpath -m "$2"); extra=${3:+$(realpath "$3")}
+recipe=$(realpath "$1"); out=$(realpath -m "$2"); extra=(); for p in "${@:3}"; do extra+=("$(realpath "$p")"); done
 cd "$recipe"; srcdir=$recipe/src; mkdir -p "$srcdir" "$out"
 . ./PKGBUILD
 [ "$pkgrel" = 19 ]
@@ -22,7 +22,7 @@ tar -xf "$srcdir/$_llvm_mingw_archive" -C "$srcdir/llvm-mingw" --strip-component
 tar -xzf "$srcdir/aurora-steam-native-$_steam_native_commit.tar.gz" -C "$srcdir/steam-native" --strip-components=1
 tar -xzf "$srcdir/$_yield_archive" -C "$srcdir/steam-native" --strip-components=1 \
   "aurora-steam-native-$_yield_commit/proton/"{wine-arm64-yield-spin-backoff.patch,test-yield-spin-backoff.sh,yield-spin-backoff-test.c}
-if [ -n "$extra" ]; then cp "$extra" "$srcdir/steam-native/proton/"; _ntdll_patches+=("$(basename "$extra")"); fi
+for p in "${extra[@]}"; do cp "$p" "$srcdir/steam-native/proton/"; _ntdll_patches+=("$(basename "$p")"); done
 # Only the Windows side of ntdll changes: leave out the three Linux libraries.
 python3 - "$srcdir/build-ntdll.sh" <<'PY'
 import sys

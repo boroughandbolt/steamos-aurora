@@ -59,6 +59,52 @@ static void show(const char *name)
     fflush(stdout);
 }
 
+/* Time per call of a function that takes no arguments. The pointers are volatile
+ * so that every call goes through the check for x64 code. */
+static double time_calls(DWORD (WINAPI *volatile *func)(void), int count)
+{
+    LARGE_INTEGER start, end, freq;
+    int i;
+
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&start);
+    for (i = 0; i < count; i++) (*func)();
+    QueryPerformanceCounter(&end);
+    return (end.QuadPart - start.QuadPart) * 1e9 / freq.QuadPart / count;
+}
+
+static void speed(const char *name, void *ptr)
+{
+    DWORD (WINAPI *volatile func)(void) = (void *)ptr;
+    double best = 1e9;
+    int i;
+
+    for (i = 0; i < 7; i++)
+    {
+        double t = time_calls(&func, 200000);
+        if (t < best) best = t;
+    }
+    printf("     %-44s %8.1f ns  (%s code, %02x %02x)\n", name, best,
+           RtlIsEcCode((DWORD64)ptr) ? "ARM64EC" : "x64", ((BYTE *)ptr)[0], ((BYTE *)ptr)[1]);
+    fflush(stdout);
+}
+
+static void speeds(void)
+{
+    HMODULE k32 = GetModuleHandleA("kernel32.dll"), ntdll = GetModuleHandleA("ntdll.dll");
+    DWORD (WINAPI *volatile get)(void) = (void *)GetProcAddress(k32, "GetLastError");
+
+    SetLastError(78);
+    check("ARM64EC code: GetLastError from GetProcAddress", get() == 78);
+    printf("time per call from ARM64EC code:\n");
+    speed("GetLastError, regular table", *slot("GetLastError", 0));
+    speed("GetLastError, auxiliary table", *slot("GetLastError", 1));
+    speed("GetLastError, GetProcAddress(kernel32)", GetProcAddress(k32, "GetLastError"));
+    speed("GetCurrentThreadId, GetProcAddress(kernel32)", GetProcAddress(k32, "GetCurrentThreadId"));
+    speed("GetTickCount, GetProcAddress(kernel32)", GetProcAddress(k32, "GetTickCount"));
+    speed("RtlGetLastWin32Error, GetProcAddress(ntdll)", GetProcAddress(ntdll, "RtlGetLastWin32Error"));
+}
+
 int main(void)
 {
     IMAGE_LOAD_CONFIG_DIRECTORY64 *cfg;
@@ -95,6 +141,7 @@ int main(void)
         check("_stricmp (C library)", !x64_stricmp(slot("_stricmp", i), "Rivals", "rIVALS") &&
               x64_stricmp(slot("_stricmp", i), "a", "b") < 0);
     }
+    speeds();
     printf("%d failed\n", failed);
     return failed;
 }

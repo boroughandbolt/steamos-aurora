@@ -1,6 +1,6 @@
 name: Wine test
-# Builds ntdll.dll of Aurora's Proton twice, as shipped and with the patch in
-# this branch. Only for testing.
+# Builds ntdll.dll of Aurora's Proton twice, as shipped and with the patches
+# in this branch. Only for testing.
 on:
   push:
     branches: [wine-test]
@@ -35,7 +35,7 @@ jobs:
           git -C alarm fetch -q --depth 1 https://github.com/aurora-silicon/alarm-aurora "$ALARM_AURORA"
           git -C alarm -c advice.detachedHead=false checkout -q FETCH_HEAD
       - name: ntdll.dll
-        run: bash build.sh alarm/packages/aurora-proton out ${{ matrix.which == 'after' && 'wine-arm64ec-auxiliary-iat.patch' || '' }}
+        run: bash build.sh alarm/packages/aurora-proton out ${{ matrix.which == 'after' && 'wine-arm64ec-auxiliary-iat.patch wine-arm64ec-padded-import-jumps.patch' || '' }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:

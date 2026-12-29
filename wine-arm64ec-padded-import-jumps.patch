@@ -1,0 +1,44 @@
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index e01e32f..c650d02 100644
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -2020,7 +2020,7 @@ static void __attribute__((naked)) arm64x_check_call(void)
+          ".Lsyscall:\n\t"
+          "ldr w17, .Lsyscall_seq\n\t"
+          "cmp w16, w17\n\t"
+-         "b.ne .Ljmp\n\t"
++         "b.ne .Lpadding\n\t"
+          "ubfx x9, x16, #32, #12\n\t"       /* syscall number */
+          "ldr x16, [x11, #8]\n\t"
+          "ldr x17, .Lsyscall_seq + 8\n\t"
+@@ -2035,6 +2035,19 @@ static void __attribute__((naked)) arm64x_check_call(void)
+          "adr x11, arm64ec_syscalls\n\t"
+          "ldr x11, [x11, x9, lsl #3]\n\t"
+          "ret\n"
++         /* check for padding followed by a jmp sequence */
++         ".Lpadding:\n\t"
++         "ldr x17, .Lpadding_seq\n\t"
++         "cmp x16, x17\n\t"
++         "b.ne .Ljmp\n\t"
++         "ldrh w16, [x11, #8]\n\t"
++         "mov w17, #0x25ff\n\t"             /* ff 25 jmp *xxx(%rip) */
++         "cmp w16, w17\n\t"
++         "b.ne .Lexit\n\t"
++         "ldr w9, [x11, #10]\n\t"
++         "add x16, x11, #14\n\t"            /* address after jump */
++         "ldr x11, [x16, w9, sxtw]\n\t"
++         "b \"#arm64x_check_call\"\n"       /* restart checks with jump destination */
+          /* check for jmp sequence */
+          ".Ljmp:\n\t"
+          "ldrb w16, [x11]\n\t"
+@@ -2063,6 +2076,10 @@ static void __attribute__((naked)) arm64x_check_call(void)
+          ".byte 0xe9\n\t"                   /* jmp  arm_code */
+          ".byte 0, 0, 0, 0, 0, 0\n"
+ 
++         ".Lpadding_seq:\n\t"
++         ".byte 0x48, 0x8d, 0xa4, 0x24\n\t" /* lea 0(%rsp),%rsp */
++         ".byte 0, 0, 0, 0\n"
++
+          ".Lsyscall_seq:\n\t"
+          ".byte 0x4c, 0x8b, 0xd1\n\t"       /* mov  %rcx,%r10 */
+          ".byte 0xb8, 0, 0, 0, 0\n\t"       /* mov  $xxx,%eax */
