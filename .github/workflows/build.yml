@@ -56,6 +56,32 @@ jobs:
       - name: The Mac's name and time zone
         run: tools/test-mac-settings
 
+  # By itself, so that it answers long before the layer is built.
+  slots:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Free the runner's disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /usr/share/swift /opt/hostedtoolcache /usr/lib/jvm
+          mkdir -p "$WORK"
+      - name: Build the builder container
+        run: .github/scripts/builder builder
+      - name: Fetch SteamOS from Valve and check its signature
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder \
+            bash -c 'tools/fetch-steamos "$1" /work/steamos > /work/fetch.log 2>&1 || { tail -n 40 /work/fetch.log; exit 1; }; tail -n 1 /work/fetch.log' _ "$RELEASE"
+          sudo mkdir "$WORK/rootfs"
+          sudo mount -t btrfs -o ro,loop "$WORK/steamos/rootfs.img" "$WORK/rootfs"
+          df -h "$WORK"
+      - name: Every slot keeps its own layer
+        run: |
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder tools/test-slot-layers /work/rootfs
+
   layer:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 300
@@ -110,7 +136,7 @@ jobs:
           path: /home/runner/steamos-aurora/build/stage
           key: layer-stage-v1-${{ hashFiles('layer/sources', 'layer/x86-headers', 'layer/patches/**', 'tools/build-layer', 'releases/*', 'lib/aurora_layer.py') }}
       - name: Reuse this pull request's compiler cache
-        if: github.event_name == 'pull_request' && steps.stage.outputs.cache-hit != 'true'
+        if: (github.event_name == 'pull_request' || github.ref == 'refs/heads/steamos/next') && steps.stage.outputs.cache-hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /home/runner/steamos-aurora/ccache
@@ -120,7 +146,7 @@ jobs:
         id: packages
         if: steps.stage.outputs.cache-hit != 'true'
         env:
-          CCACHE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push' && (steps.main-stage.outputs.cache-hit != 'true' || steps.main-ccache.outputs.cache-matched-key == '')) && '/work/ccache' || '' }}
+          CCACHE: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/steamos/next' || github.event_name == 'push' && (steps.main-stage.outputs.cache-hit != 'true' || steps.main-ccache.outputs.cache-matched-key == '')) && '/work/ccache' || '' }}
         run: |
           .github/scripts/layer-sources "$WORK/sources"
           # The build's user namespace only has root's files and those of its subordinate IDs.
@@ -145,7 +171,7 @@ jobs:
       # A pull request keeps it even when the build failed, for its next push. Main's
       # is for every pull request, so it has to be complete.
       - name: Keep the compiler cache
-        if: always() && steps.ccache.outcome == 'success' && (github.event_name == 'pull_request' || steps.packages.outcome == 'success')
+        if: always() && steps.ccache.outcome == 'success' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/steamos/next' || steps.packages.outcome == 'success')
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /home/runner/steamos-aurora/ccache
@@ -166,10 +192,6 @@ jobs:
               openssl pkeyutl -verify -pubin -inkey /work/layer/layer-key.pub -rawin \
                 -in /work/layer/layer.json -sigfile /work/layer/layer.json.sig'
           { echo '### Layer'; echo; echo 'Signed with a throwaway key.'; echo '```'; cat "$WORK/layer/layer.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Every slot keeps its own layer
-        run: |
-          docker run --rm --privileged --security-opt apparmor=unconfined \
-            -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder tools/test-slot-layers /work/rootfs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: layer
