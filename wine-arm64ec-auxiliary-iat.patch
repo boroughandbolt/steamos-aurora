@@ -1,0 +1,113 @@
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index 52b6e70..b815805 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -1300,6 +1300,13 @@ static BOOL import_dll( WINE_MODREF *wm, const IMAGE_IMPORT_DESCRIPTOR *descr, L
+         thunk_list++;
+     }
+ 
++#ifdef __arm64ec__
++    {
++        const IMAGE_THUNK_DATA *first = get_rva( module, (DWORD)descr->FirstThunk );
++        arm64ec_update_auxiliary_iat( module, first, thunk_list - first );
++    }
++#endif
++
+ done:
+     /* restore old protection of the import address table */
+     NtProtectVirtualMemory( NtCurrentProcess(), &protect_base, &protect_size, protect_old, &protect_old );
+diff --git a/dlls/ntdll/ntdll_misc.h b/dlls/ntdll/ntdll_misc.h
+index a0a6f1b..fd04b28 100644
+--- a/dlls/ntdll/ntdll_misc.h
++++ b/dlls/ntdll/ntdll_misc.h
+@@ -179,6 +179,7 @@ extern NTSTATUS arm64ec_thread_init(void);
+ extern IMAGE_ARM64EC_METADATA *arm64ec_get_module_metadata( HMODULE module );
+ extern void arm64ec_update_hybrid_metadata( void *module, IMAGE_NT_HEADERS *nt,
+                                             const IMAGE_ARM64EC_METADATA *metadata );
++extern void arm64ec_update_auxiliary_iat( HMODULE module, const IMAGE_THUNK_DATA *thunks, SIZE_T count );
+ extern void invoke_arm64ec_syscall(void);
+ 
+ extern void *__os_arm64x_check_call;
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index 712d7f4..c347b97 100644
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -333,6 +333,78 @@ void arm64ec_update_hybrid_metadata( void *module, IMAGE_NT_HEADERS *nt,
+ }
+ 
+ 
++/* find the ARM64EC function behind an imported address, using the same sequences as arm64x_check_call */
++static void *get_arm64ec_import_target( void *ptr )
++{
++    static const BYTE ffwd_seq[] =
++    {
++        0x48, 0x8b, 0xc4,        /* mov  %rsp,%rax */
++        0x48, 0x89, 0x58, 0x20,  /* mov  %rbx,0x20(%rax) */
++        0x55,                    /* push %rbp */
++        0x5d,                    /* pop  %rbp */
++        0xe9                     /* jmp  arm_code */
++    };
++    LDR_DATA_TABLE_ENTRY *mod;
++    unsigned int i;
++
++    for (i = 0; i < 4; i++)
++    {
++        const BYTE *code = ptr;
++
++        if (LdrFindEntryForAddress( ptr, &mod )) return NULL;
++        if (RtlIsEcCode( (ULONG_PTR)ptr )) return ptr;
++        if (!memcmp( code, ffwd_seq, sizeof(ffwd_seq) ))
++        {
++            ptr = (void *)(code + 14 + *(const int *)(code + 10));
++        }
++        else if (code[0] == 0xff && code[1] == 0x25)  /* jmp *xxx(%rip) */
++        {
++            const BYTE *slot = code + 6 + *(const int *)(code + 2);
++
++            if ((SIZE_T)(slot - (const BYTE *)mod->DllBase) >= mod->SizeOfImage) return NULL;
++            ptr = *(void **)slot;
++        }
++        else return NULL;
++    }
++    return NULL;
++}
++
++/*******************************************************************
++ *         arm64ec_update_auxiliary_iat
++ *
++ * Fill the auxiliary IAT entries that mirror the given regular IAT entries.
++ *
++ * In the image they point to stubs that go through the regular IAT. These stubs
++ * have no entry thunk, so only ARM64EC code can call them, but x64 code linked
++ * into the module may use the auxiliary IAT too. The imported ARM64EC function
++ * can be called from both. Other imports keep the stub.
++ */
++void arm64ec_update_auxiliary_iat( HMODULE module, const IMAGE_THUNK_DATA *thunks, SIZE_T count )
++{
++    const IMAGE_ARM64EC_METADATA *metadata = arm64ec_get_module_metadata( module );
++    IMAGE_THUNK_DATA *aux;
++    ULONG_PTR offset;
++    ULONG iat_size;
++    DWORD protect_old;
++    SIZE_T i, size = count * sizeof(*thunks);
++    void *iat, *base, *target;
++
++    if (!count || !metadata || !metadata->AuxiliaryIAT) return;
++    if (!(iat = RtlImageDirectoryEntryToData( module, TRUE, IMAGE_DIRECTORY_ENTRY_IAT, &iat_size ))) return;
++
++    offset = (ULONG_PTR)thunks - (ULONG_PTR)iat;
++    if (offset > iat_size || size > iat_size - offset) return;
++
++    aux = get_rva( module, metadata->AuxiliaryIAT + offset );
++    base = aux;
++    if (NtProtectVirtualMemory( NtCurrentProcess(), &base, &size, PAGE_READWRITE, &protect_old )) return;
++    for (i = 0; i < count; i++)
++        if ((target = get_arm64ec_import_target( (void *)thunks[i].u1.Function )))
++            aux[i].u1.Function = (ULONG_PTR)target;
++    NtProtectVirtualMemory( NtCurrentProcess(), &base, &size, protect_old, &protect_old );
++}
++
++
+ /*******************************************************************
+  *         syscalls
+  */

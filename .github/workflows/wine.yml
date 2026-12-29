@@ -1,0 +1,46 @@
+name: Wine test
+# Builds ntdll.dll of Aurora's Proton twice, as shipped and with the patch in
+# this branch, plus a small program that shows the difference. Only for testing.
+on:
+  push:
+    branches: [wine-test]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  ALARM_AURORA: 9ffed6b4eae0b0ce804c7273c9fbdcca311c90f7
+jobs:
+  ntdll:
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [before, after]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends autoconf automake bison flex gettext gcc libc6-dev make patch perl python3 pkgconf \
+            libfreetype-dev libfontconfig-dev libdbus-1-dev libgl-dev libegl-dev libvulkan-dev libpulse-dev libudev-dev libasound2-dev >/dev/null
+      - name: Aurora's recipe
+        run: |
+          git init -q alarm
+          git -C alarm fetch -q --depth 1 https://github.com/aurora-silicon/alarm-aurora "$ALARM_AURORA"
+          git -C alarm -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: ntdll.dll
+        run: bash build.sh alarm/packages/aurora-proton out ${{ matrix.which == 'after' && 'wine-arm64ec-auxiliary-iat.patch' || '' }}
+      - name: Test program
+        if: ${{ !cancelled() && matrix.which == 'after' }}
+        run: PATH="$PWD/alarm/packages/aurora-proton/src/llvm-mingw/bin:$PATH" bash test/build.sh out/test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ntdll-${{ matrix.which }}
+          path: out
+          if-no-files-found: ignore
