@@ -64,5 +64,25 @@ WAYLAND_SHA256=864fb2a8399e2d0ec39d56e9d9b753c093775beadc6022ce81f441929a81e5ed
 # Display page. extra-cmake-modules is used at build time only.
 KSCREEN_URL=https://download.kde.org/Attic/plasma/6.2.5/kscreen-6.2.5.tar.xz
 KSCREEN_SHA256=6237c47fe70384d10e6f20d7f058c6aacca51a493da928077fcec91b0ef69642
-ECM_URL=https://download.kde.org/Attic/frameworks/6.9/extra-cmake-modules-6.9.0.tar.xz
-ECM_SHA256=cec06b25e166edb71a1a973641c4f5fc3c8712dde3fb3e639db586515cc1642e
+ECM_URL=https://download.kde.org/Attic/frameworks/6.14/extra-cmake-modules-6.14.0.tar.xz
+ECM_SHA256=d02cbbb3269b39680884abf6f14ba68f448570c554173f5249da3b8761784c13
+
+# The other settings pages of Plasma 6.2.5 that SteamOS omits: Bluetooth
+# (bluedevil), Wi-Fi & Networking (plasma-nm), About this System (kinfocenter)
+# and Flatpak Permissions (flatpak-kcm). The first two need libraries of KDE
+# Frameworks that SteamOS omits as well, here at its version, 6.14.0. KDE's
+# release tarballs, as Arch Linux's PKGBUILDs pin them.
+BLUEZ_QT_URL=https://download.kde.org/Attic/frameworks/6.14/bluez-qt-6.14.0.tar.xz
+BLUEZ_QT_SHA256=ea845f930ecc7c4f259c478ae6680c79395dcb2598ee3f5b45bced6df277f9d5
+NETWORKMANAGER_QT_URL=https://download.kde.org/Attic/frameworks/6.14/networkmanager-qt-6.14.0.tar.xz
+NETWORKMANAGER_QT_SHA256=0c392bdf4f8dd85f1441f65ba931d8f49541c5567f2350c78e7b121434c3b126
+MODEMMANAGER_QT_URL=https://download.kde.org/Attic/frameworks/6.14/modemmanager-qt-6.14.0.tar.xz
+MODEMMANAGER_QT_SHA256=c1f03a4df18c28c42540ba59d9f9b9962d59f4074cdf686bc787e2ff595783d9
+BLUEDEVIL_URL=https://download.kde.org/Attic/plasma/6.2.5/bluedevil-6.2.5.tar.xz
+BLUEDEVIL_SHA256=4e5f43e9dd9d7590e29a432148ad51abbbd31cf30285731425f5be8f2444f2ba
+PLASMA_NM_URL=https://download.kde.org/Attic/plasma/6.2.5/plasma-nm-6.2.5.tar.xz
+PLASMA_NM_SHA256=146d76936ce98558839a9a7cf30fa951b7ee6cd3daa7c32d71ccdf157a4f6c68
+KINFOCENTER_URL=https://download.kde.org/Attic/plasma/6.2.5/kinfocenter-6.2.5.tar.xz
+KINFOCENTER_SHA256=9ed87edb3a24256189f8dc79c821b8f45589aab7032d8dde78d5d94cf0639ff9
+FLATPAK_KCM_URL=https://download.kde.org/Attic/plasma/6.2.5/flatpak-kcm-6.2.5.tar.xz
+FLATPAK_KCM_SHA256=26c87213ad9a394a2b3dc6616051d67c5caa3238baaa88a9afb995dd89673b2e

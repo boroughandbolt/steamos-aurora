@@ -82,6 +82,13 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
   fetch "$ALSA_LIB_URL" sha512 "$ALSA_LIB_SHA512" "$out/dl/alsa-lib.tar.bz2"
   fetch "$KSCREEN_URL" sha256 "$KSCREEN_SHA256" "$out/dl/kscreen.tar.xz"
   fetch "$ECM_URL" sha256 "$ECM_SHA256" "$out/dl/extra-cmake-modules.tar.xz"
+  fetch "$BLUEZ_QT_URL" sha256 "$BLUEZ_QT_SHA256" "$out/dl/bluez-qt.tar.xz"
+  fetch "$NETWORKMANAGER_QT_URL" sha256 "$NETWORKMANAGER_QT_SHA256" "$out/dl/networkmanager-qt.tar.xz"
+  fetch "$MODEMMANAGER_QT_URL" sha256 "$MODEMMANAGER_QT_SHA256" "$out/dl/modemmanager-qt.tar.xz"
+  fetch "$BLUEDEVIL_URL" sha256 "$BLUEDEVIL_SHA256" "$out/dl/bluedevil.tar.xz"
+  fetch "$PLASMA_NM_URL" sha256 "$PLASMA_NM_SHA256" "$out/dl/plasma-nm.tar.xz"
+  fetch "$KINFOCENTER_URL" sha256 "$KINFOCENTER_SHA256" "$out/dl/kinfocenter.tar.xz"
+  fetch "$FLATPAK_KCM_URL" sha256 "$FLATPAK_KCM_SHA256" "$out/dl/flatpak-kcm.tar.xz"
   fetch "$WAYLAND_URL" sha256 "$WAYLAND_SHA256" "$out/dl/wayland.tar.xz"
   fetch "$MESON_URL" sha256 "$MESON_SHA256" "$out/dl/meson.tar.gz"
   mkdir -p "$out/dl/meson"
@@ -347,6 +354,46 @@ test -x /out/kscreen/usr/bin/kscreen-console
 test -f /out/kscreen/usr/share/applications/kcm_kscreen.desktop
 grep -qx "ExecStart=/usr/lib/kscreen_osd_service" /out/kscreen/usr/lib/systemd/user/plasma-kscreen-osd.service
 grep -qx "Exec=/usr/lib/kscreen_osd_service" /out/kscreen/usr/share/dbus-1/services/org.kde.kscreen.osdService.service
+'
+
+# Plasma's Bluetooth, Wi-Fi & Networking, About this System and Flatpak
+# Permissions settings pages, and the taskbar icons of the first two, with the
+# extra-cmake-modules kscreen was built with. The pages link against the
+# libraries built before them in /out, so no run path to it is kept. Left out:
+# the manuals (SteamOS has no KDocTools), OpenConnect VPNs (no openconnect) and
+# KInfoCenter's root helper for dmidecode (no dmidecode).
+build settings-pages '
+usr=/out/settings-pages/usr
+mkdir /build/settings-pages
+cd /build/settings-pages
+for name in bluez-qt networkmanager-qt modemmanager-qt bluedevil plasma-nm kinfocenter flatpak-kcm; do
+  mkdir "$name"
+  tar -xJf "/src/dl/$name.tar.xz" -C "$name" --strip-components=1
+  if [[ $name == bluedevil || $name == kinfocenter ]]; then
+    sed -i "/^    DocTools$/d; /^add_subdirectory(doc)$/d; /^ecm_optional_add_subdirectory( doc )$/d; /^kdoctools_install(po)$/d" "$name/CMakeLists.txt"
+  fi
+  if [[ $name == kinfocenter ]]; then
+    sed -i "/^add_subdirectory(dmidecode-helper)$/d" kinfocenter/kcms/about-distro/src/CMakeLists.txt
+  fi
+  cmake -S "$name" -B "$name-build" -G Ninja \
+    -DCMAKE_PREFIX_PATH="/build/ecm;$usr" -DCMAKE_INSTALL_PREFIX=/usr \
+    -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_LIBEXECDIR=lib \
+    -DCMAKE_SKIP_INSTALL_RPATH=ON -DBUILD_TESTING=OFF -DBUILD_OPENCONNECT=OFF
+  cmake --build "$name-build" -j "$JOBS"
+  DESTDIR=/out/settings-pages cmake --install "$name-build"
+  install -d "$usr/share/licenses/$name"
+  install -m644 "$name"/LICENSES/* "$usr/share/licenses/$name/"
+done
+rm -r "$usr/lib/cmake"
+test -f "$usr/lib/qt6/plugins/plasma/kcms/systemsettings/kcm_bluetooth.so"
+test -f "$usr/lib/qt6/plugins/plasma/kcms/systemsettings_qwidgets/kcm_networkmanagement.so"
+test -f "$usr/lib/qt6/plugins/plasma/kcms/kcm_about-distro.so"
+test -f "$usr/lib/qt6/plugins/plasma/kcms/systemsettings/kcm_flatpak.so"
+test -f "$usr/lib/qt6/plugins/kf6/kded/bluedevil.so"
+test -f "$usr/lib/qt6/plugins/kf6/kded/networkmanagement.so"
+test -f "$usr/share/plasma/plasmoids/org.kde.plasma.bluetooth/metadata.json"
+test -f "$usr/share/plasma/plasmoids/org.kde.plasma.networkmanagement/metadata.json"
+test ! -e "$usr/share/dbus-1/system-services"
 '
 
 # FEX as the Steam compatibility tool "FEX (Aurora)", as fex-emu-steam builds
