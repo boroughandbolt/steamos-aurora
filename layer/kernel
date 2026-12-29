@@ -1,3 +1,5 @@
 # The kernel package the layer takes instead of the [aurora] snapshot's: a release
 # of this repository, built by .github/workflows/kernel.yml from kernel/sources.
 # Without the two values the snapshot's own kernel is used.
+KERNEL_URL=https://github.com/boroughandbolt/steamos-aurora/releases/download/kernel-7.3.0.aurora1-100.1/linux-aurora-7.3.0.aurora1-100.1-aarch64.pkg.tar.xz
+KERNEL_SHA256=a3c3948873d477a6d37e6a2162fc1274f54f730dae79d41ff9a8f885b7a80b54
