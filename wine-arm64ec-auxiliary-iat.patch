@@ -29,14 +29,14 @@ index a0a6f1b..fd04b28 100644
  
  extern void *__os_arm64x_check_call;
 diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
-index 712d7f4..c347b97 100644
+index 712d7f4..e01e32f 100644
 --- a/dlls/ntdll/signal_arm64ec.c
 +++ b/dlls/ntdll/signal_arm64ec.c
-@@ -333,6 +333,78 @@ void arm64ec_update_hybrid_metadata( void *module, IMAGE_NT_HEADERS *nt,
+@@ -333,6 +333,81 @@ void arm64ec_update_hybrid_metadata( void *module, IMAGE_NT_HEADERS *nt,
  }
  
  
-+/* find the ARM64EC function behind an imported address, using the same sequences as arm64x_check_call */
++/* find the ARM64EC function behind an imported address: follow fast-forward sequences and import jumps */
 +static void *get_arm64ec_import_target( void *ptr )
 +{
 +    static const BYTE ffwd_seq[] =
@@ -47,6 +47,8 @@ index 712d7f4..c347b97 100644
 +        0x5d,                    /* pop  %rbp */
 +        0xe9                     /* jmp  arm_code */
 +    };
++    /* winebuild puts this in front of the jump of -import entry points */
++    static const BYTE padding[] = { 0x48, 0x8d, 0xa4, 0x24, 0, 0, 0, 0 };  /* lea 0(%rsp),%rsp */
 +    LDR_DATA_TABLE_ENTRY *mod;
 +    unsigned int i;
 +
@@ -56,6 +58,7 @@ index 712d7f4..c347b97 100644
 +
 +        if (LdrFindEntryForAddress( ptr, &mod )) return NULL;
 +        if (RtlIsEcCode( (ULONG_PTR)ptr )) return ptr;
++        if (!memcmp( code, padding, sizeof(padding) )) code += sizeof(padding);
 +        if (!memcmp( code, ffwd_seq, sizeof(ffwd_seq) ))
 +        {
 +            ptr = (void *)(code + 14 + *(const int *)(code + 10));
