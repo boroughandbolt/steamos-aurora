@@ -1,0 +1,57 @@
+name: BB Proton
+# Builds the files that BB Proton changes, in Aurora's own build system for
+# Arch Linux ARM: Wine with Aurora's patches plus ours, and FEX.
+on:
+  push:
+    branches: [wine-test]
+    paths: ['bb-proton/**', '*.patch', '.github/workflows/bb-proton.yml']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  # aurora-silicon/alarm-aurora#1121, aurora-proton 11.9-27
+  ALARM_AURORA: e5f14f7bc58bef6e7d8479125341a727708beb5c
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [wine, fex]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          path: ours
+      - name: Aurora's recipe
+        run: |
+          git init -q alarm
+          git -C alarm fetch -q --depth 1 https://github.com/aurora-silicon/alarm-aurora "$ALARM_AURORA"
+          git -C alarm -c advice.detachedHead=false checkout -q FETCH_HEAD
+          to=alarm/packages/bb-proton-${{ matrix.part }}
+          cp -a alarm/packages/aurora-proton "$to"
+          cat ours/bb-proton/common.sh ours/bb-proton/${{ matrix.part }}.sh >> "$to/PKGBUILD"
+          cp ours/*.patch "$to/"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: alarm/cache/base
+          key: alarm-base-v1-${{ hashFiles('alarm/images/base.json', 'alarm/keys/archlinuxarm-build-system.asc') }}
+      - name: Build
+        run: |
+          set -o pipefail
+          docker run --rm --privileged -e OMARCHY_BUILD_JOBS="$(nproc)" -v "$PWD/alarm:/src" -w /src \
+            registry.fedoraproject.org/fedora:44 bash -euo pipefail -c '
+              dnf install -qy python3 gnupg2 tar gzip util-linux coreutils
+              bash scripts/ci-build-package "$1"
+            ' build bb-proton-${{ matrix.part }} 2>&1 | tee build.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: bb-proton-${{ matrix.part }}
+          path: |
+            alarm/out/packages
+            build.log
+          if-no-files-found: ignore
