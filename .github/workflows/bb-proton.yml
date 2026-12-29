@@ -4,7 +4,7 @@ name: BB Proton
 on:
   push:
     branches: [wine-test]
-    paths: ['bb-proton/**', '*.patch', '.github/workflows/bb-proton.yml']
+    paths: ['bb-proton/common.sh', 'bb-proton/wine.sh', 'bb-proton/patches/**', '*.patch', '.github/workflows/bb-proton.yml']
 permissions:
   contents: read
 defaults:
@@ -18,7 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [wine, fex]
+        # fex is the one of 11-9-3: https://github.com/boroughandbolt/steamos-aurora/actions/runs/52590387179
+        part: [wine]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -34,7 +35,7 @@ jobs:
           to=alarm/packages/bb-proton-${{ matrix.part }}
           cp -a alarm/packages/aurora-proton "$to"
           cat ours/bb-proton/common.sh ours/bb-proton/${{ matrix.part }}.sh >> "$to/PKGBUILD"
-          cp ours/*.patch "$to/"
+          cp ours/*.patch ours/bb-proton/patches/*.patch "$to/"
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: alarm/cache/base

@@ -5,7 +5,16 @@ makedepends=('autoconf' 'bison' 'flex' 'perl' 'python' 'pkgconf' 'clang' 'lld' '
 _keep GE-Proton11-9-aarch64.tar.gz "$_wine_commit.tar.gz" GE-Proton11-9.tar.gz "$_staging_commit.tar.gz" \
   e813ca5771658b00875924ab88d525322e50d39f.patch vk.xml video.xml "$_llvm_mingw_archive" build-ntdll.sh \
   verify-proton.py wine-sve-guard.patch wine-pulse-cap-8ch.patch "aurora-steam-native-$_steam_native_commit.tar.gz"
-_bb_patches=(wine-arm64ec-auxiliary-iat.patch wine-arm64ec-padded-import-jumps.patch)
+_bb_patches=(wine-arm64ec-auxiliary-iat.patch wine-arm64ec-padded-import-jumps.patch
+  # from GE-Proton11-20 (patches/wine-hotfixes/pending) and Valve's Wine
+  ge-server-dont-leak-the-unix-name-of-opened-files.patch
+  ge-server-dont-walk-the-window-list-from-a-window-that-isnt-in-it.patch
+  ge-server-keep-request-status-when-dropping-stale-fd.patch
+  ge-server-keep-owned-ntsync-mutex-until-owner-releases-or-dies.patch
+  ge-ntdll-heap-reuse-free-blocks-of-partially-used-lfh-groups.patch
+  valve-ntdll-ignore-semaphore-errors.patch
+  valve-ntdll-threadpool-worker-timeout.patch
+  ge-ntdll-take-in-flight-alert-when-wait-on-address-times-out.patch)
 
 prepare() {
   mkdir -p "$srcdir"/{bundle,llvm-mingw,steam-native}

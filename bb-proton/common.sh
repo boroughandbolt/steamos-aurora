@@ -1,7 +1,7 @@
 # Added to the end of Aurora's aurora-proton PKGBUILD, followed by wine.sh or fex.sh.
 # Only the parts that BB Proton changes are built, from the sources and checksums in that recipe.
 pkgver=11.9
-pkgrel=3
+pkgrel=4
 depends=()
 _keep() {
   local i name kept=() sums=()
