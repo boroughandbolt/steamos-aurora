@@ -1,0 +1,36 @@
+name: Patched source
+# The Wine source with all patches of the recipe, to fit further patches on it.
+on:
+  push:
+    branches: [wine-test]
+    paths: ['source/**', '.github/workflows/source.yml']
+permissions:
+  contents: read
+env:
+  ALARM_AURORA: e5f14f7bc58bef6e7d8479125341a727708beb5c
+jobs:
+  source:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          path: ours
+      - name: Put the source together
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq autoconf automake gawk bison flex
+          git init -q alarm
+          git -C alarm fetch -q --depth 1 https://github.com/aurora-silicon/alarm-aurora "$ALARM_AURORA"
+          git -C alarm -c advice.detachedHead=false checkout -q FETCH_HEAD
+          bash ours/source/prepare.sh alarm/packages/aurora-proton ours out 2>&1 | tee source.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: wine-source
+          path: |
+            out/wine-source.tar.gz
+            source.log
+          if-no-files-found: ignore
