@@ -105,12 +105,13 @@ static void speeds(void)
     speed("RtlGetLastWin32Error, GetProcAddress(ntdll)", GetProcAddress(ntdll, "RtlGetLastWin32Error"));
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     IMAGE_LOAD_CONFIG_DIRECTORY64 *cfg;
     int i, once_dummy = 0;
     void *once = NULL;
 
+    if (argc > 1 && !freopen(argv[1], "w", stdout)) return 98;
     base = (BYTE *)GetModuleHandleA(NULL);
     cfg = (void *)(base + dir(IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG)->VirtualAddress);
     iat = dir(IMAGE_DIRECTORY_ENTRY_IAT)->VirtualAddress;
