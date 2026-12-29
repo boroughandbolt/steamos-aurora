@@ -5,7 +5,7 @@ name: Kernel
 on:
   push:
     branches: [steamos/next]
-    paths: ['kernel/**', '.github/workflows/kernel.yml']
+    paths: ['kernel/**']
 permissions:
   contents: read
 defaults:
@@ -157,11 +157,13 @@ jobs:
           headers=$(find kernel-out -name 'linux-aurora-headers-*.pkg.tar.xz')
           sum=$(sha256sum "$package" | cut -d' ' -f1)
           {
-            echo "Test kernel for SteamOS on Apple silicon Macs. Not an Aurora release, and only tried on a Mac mini M6 (J873g) if at all."
+            echo "Test kernel for SteamOS on Apple silicon Macs. This is not an Aurora release, so please don't report problems with it to them. It hasn't been started on a real Mac yet."
             echo
             echo "- Source: https://github.com/boroughandbolt/linux/tree/$LINUX_COMMIT"
             echo "- On top of Aurora's 7.3.0-$ALARM_AURORA_PKGREL, https://github.com/aurora-silicon/linux/tree/$LINUX_BASE"
             echo "- SHA-256 of $(basename "$package"): \`$sum\`"
           } | tee notes.md >> "$GITHUB_STEP_SUMMARY"
-          gh release create "$TAG" "$package" "$headers" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+          # The tag goes on main: this token may not tag a commit that changes a
+          # workflow. The notes name the source.
+          gh release create "$TAG" "$package" "$headers" -R "$GITHUB_REPOSITORY" --target main --prerelease \
             --latest=false --title "Kernel ${TAG#kernel-}" --notes-file notes.md
