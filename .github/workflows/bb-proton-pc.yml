@@ -1,0 +1,45 @@
+name: BB Proton for PC
+# Builds the files that BB Proton for PC changes, from the Wine source of
+# Valve's Proton 11.0-3, in Valve's own Proton SDK image.
+on:
+  push:
+    branches: [wine-test]
+    paths: ['bb-proton-pc/**', '.github/workflows/bb-proton-pc.yml']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  # ValveSoftware/Proton, tag proton-11.0-3
+  WINE: 957ac7cfa4f533fe995b3cccdddf9646b25f16f0
+  SDK: registry.gitlab.steamos.cloud/proton/steamrt4/sdk/x86_64:4.0.20260714.251823-0
+jobs:
+  wine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          path: ours
+      - name: Valve's Wine
+        run: |
+          git init -q wine
+          git -C wine fetch -q --depth 1 https://github.com/ValveSoftware/wine "$WINE"
+          git -C wine -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: Build
+        run: |
+          set -o pipefail
+          mkdir out
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" "$SDK" \
+            bash ours/bb-proton-pc/build.sh wine ours/bb-proton-pc/patches out 2>&1 | tee out/build.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: bb-proton-pc
+          path: |
+            out
+            !out/obj
+            !out/dst
+          if-no-files-found: ignore
