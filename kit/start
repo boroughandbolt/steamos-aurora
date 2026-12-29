@@ -1,0 +1,218 @@
+#!/bin/bash
+# What the Mac's restart is to the kit: PID 1 between two starts from the test
+# disk. kit/init enters it once, and systemd every time a system started here
+# restarts (as /run/initramfs/shutdown). It judges the start that ended, then
+# starts what the disk now says, or ends the test and restarts the Mac itself.
+export PATH=/usr/bin
+# systemd blocks signals for itself, and leaves them so for what it starts last:
+# here SIGTERM would end nothing. So once more, as a program expects to start.
+# (systemd's own arguments come with it, "reboot" the first.)
+[[ ${1:-} == start ]] || exec env --default-signal /kit/start start
+exec < /dev/console > /dev/console 2>&1
+set -uo pipefail
+mount --make-rprivate /
+report=/report
+argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" /kit/arguments; }
+
+# How long the summary stays. Nothing else here takes nearly as long as 15
+# minutes: after that, the watchdog is no longer fed. Only the feeder has it open
+# (kit/init says why).
+wait=$(( $(argument wait) + 0 ))
+(( wait )) || wait=600
+watchdog=1
+exec 9> /dev/watchdog || watchdog=
+( while (( SECONDS < wait + 900 )) && echo >&9; do sleep 5 9>&-; done ) &
+feeder=$!
+exec 9>&-
+release() { kill "$feeder"; wait "$feeder" 2> /dev/null; }
+
+# What the last system left mounted, its kernel arguments first.
+while mountpoint -q /proc/cmdline; do umount /proc/cmdline; done
+[[ -d /oldroot ]] && umount -R -l /oldroot 2> /dev/null
+swapoff -a 2> /dev/null
+# Before a restart, systemd sets every file system read-only that is more than a
+# tmpfs, /run/initramfs too, which is this system. (Not in a container.) The
+# plan's step, the report and the next start are all written here. mount must
+# not add the options there are now: an overlay refuses any.
+[[ -w / ]] || mount --options-source disable -o remount,rw /
+writable=1
+if [[ ! -w / ]]; then
+  writable=
+  # The summary and what the steps left can still go out, from RAM.
+  mount -t tmpfs tmpfs /mnt && cp -a "$report/." /mnt/ && mount --move /mnt "$report"
+fi
+
+# Each start of the plan: what the disk must start, and its task there
+# (kit/checks). With too little memory for a second slot, the test ends after
+# the first two, unless kit.stages=all; a USB drive has room for both slots.
+step=$(cat /kit/step 2> /dev/null || echo 0)
+# SteamOS's swap in RAM outlives it, and the next system could not set it up
+# again: zram takes a size only once. systemd's own reset often comes too early,
+# while udev looks at the device. Never the test disk, whose name must be known.
+if read -r _ ours < /kit/disk && [[ -n $ours ]]; then
+  for device in /sys/block/zram*; do
+    [[ -e $device/reset && ${device##*/} != "$ours" ]] || continue
+    echo 1 > "$device/reset" || echo "${device##*/} is still in use after step $step: the next system cannot have it as its swap" >> "$report/swap-left.txt"
+  done
+fi
+plan=('firstboot install' 'A checks' 'A update' 'B checks-and-back' 'A checks-and-cut' 'A cut-before-starts' 'A update' 'B checks-after-cuts')
+if [[ ! -e /kit/starts ]]; then
+  stages=$(argument stages)
+  if [[ -z $stages && $(< /kit/disk) != usb* ]] && (( $(< /kit/memory) < 22 * 1024 ** 3 )); then stages=install; fi
+  if [[ $stages == install ]]; then echo 2; else echo "${#plan[@]}"; fi > /kit/starts
+fi
+starts=$(< /kit/starts)
+
+# The report onto a USB drive labelled KITREPORT.
+to_drive() {
+  local device
+  for device in /sys/class/block/sd*; do
+    [[ $(readlink -f "$device") =~ /usb[0-9]+/ ]] || continue
+    [[ $(blkid -p -o value -s LABEL "/dev/${device##*/}" 2> /dev/null) == KITREPORT ]] || continue
+    mkdir -p /mnt/usb
+    mount "/dev/${device##*/}" /mnt/usb || continue
+    if tar -C "$report" -czf "/mnt/usb/aurora-kit-$(date -u +%Y%m%dT%H%M%SZ).tar.gz" . && umount /mnt/usb; then
+      echo "The report is on the KITREPORT drive."
+      return 0
+    fi
+    umount /mnt/usb 2> /dev/null
+  done
+  return 1
+}
+
+finish() { # PASS, FAIL (a step's result says why) or "STOPPED: REASON"
+  local result=$1 failed='' skipped outcome number=0 line out end saved=''
+  dmesg > "$report/dmesg.txt"
+  tail -n +1 /sys/block/zram*/mm_stat > "$report/ram-disk.txt" 2> /dev/null
+  {
+    echo "Aurora kit $(< /kit/version), kernel $(uname -r)"
+    echo "Mac: $(tr '\0' ' ' < /sys/firmware/devicetree/base/compatible 2> /dev/null)"
+    echo "Test disk: $(< /kit/disk), $(( $(< /kit/memory) / 1024 ** 3 )) GiB of RAM"
+    grep -hE 'steamos-partsets: (try |gave up)' "$report"/*/partsets.txt > "$report/lost-reloads.txt" 2> /dev/null \
+      && echo "udev lost a reload; tries that failed: $(grep -c 'partsets: try ' "$report/lost-reloads.txt") (lost-reloads.txt)"
+    cat "$report"/{swap-left,killed}.txt 2> /dev/null
+    # kit/screen's words, once for all the starts it was so in.
+    grep -hx 'no screen: .*' "$report"/*/screen.txt 2> /dev/null | sort -u
+    for line in "${plan[@]}"; do
+      number=$(( number + 1 ))
+      out=$report/$number-${line#* }/result
+      outcome=$(cat "$out" 2> /dev/null || echo 'not run')
+      printf '%-28s %s\n' "$number. ${line/ /: }" "$outcome"
+      # A step that did not run is no reason, except where all of them should have.
+      [[ $outcome == PASS* || ( $outcome == 'not run' && ( $result != PASS || $number -gt $starts ) ) ]] || failed+=", $number. ${line/ /: }"
+    done
+    if [[ $result == STOPPED* ]]; then result+="${failed:+ (failed before: ${failed#, })}"
+    elif [[ -n $failed || $result != PASS ]]; then result="FAIL (${failed#, })"; fi
+    [[ $result != PASS ]] || (( starts == ${#plan[@]} )) || result='PASS, without the update and slot B'
+    # What the steps could not try, each thing once.
+    skipped=$(sed -n 's/^PASS, not tried: //p' "$report"/*/result | tr ';' '\n' | sort -u | paste -sd ';')
+    [[ $result != PASS* || -z $skipped ]] || result+=", not tried: ${skipped//;/, }"
+    echo "RESULT: $result"
+  } > "$report/summary.txt"
+  # As kit/lib does, for what a start left that did not get to its end.
+  find "$report" -type f -name '*.txt' -exec sed -i -E 's/([0-9a-f]{2}[:_]){5}[0-9a-f]{2}/[address]/gI' {} +
+  modprobe -a usb_storage uas 2> /dev/null
+  sleep 5
+  to_drive && saved=1
+  chvt 1 2> /dev/null
+  printf '\n\n'
+  cat "$report/summary.txt"
+  printf '\nThe Mac restarts in %d minutes.\n' "$(( wait / 60 ))"
+  [[ -n $saved ]] || echo "Until then, a USB drive labelled KITREPORT gets the report when it is plugged in."
+  # With kit.report=, over the network too: no earlier than this, so that it
+  # can hold up neither the summary nor the drive.
+  /kit/last-report "$(cat /kit/step 2> /dev/null || echo 0)-summary" &
+  end=$(( SECONDS + wait ))
+  while (( SECONDS < end )); do
+    sleep 5
+    [[ -n $saved ]] || { to_drive && saved=1; }
+  done
+  sync
+  echo b > /proc/sysrq-trigger
+  sleep infinity
+}
+
+# It restarts the Mac within a minute then.
+[[ -n $watchdog ]] || finish "STOPPED: the watchdog could not be opened"
+[[ -n $writable ]] || finish "STOPPED: the kit's own files stayed read-only after the last start"
+
+# The start that ended: its task leaves a result, or it did not get to one.
+if (( step > 0 )); then
+  read -r _ task <<< "${plan[step - 1]}"
+  out=$report/$step-$task
+  mkdir -p "$out"
+  # What did not end when systemd asked it to, after this start's units: a note.
+  killed=$(dmesg | sed -n '/: Sending SIGTERM to remaining processes/h; /: Sending SIGKILL to PID/H; ${x; p}' | sed -n 's/.*SIGKILL to PID [0-9]* (\(.*\))\.$/\1/p' | sort -u | paste -sd ' ')
+  [[ -z $killed ]] || echo "after step $step systemd had to kill: $killed" >> "$report/killed.txt"
+  [[ -s $out/result ]] || echo "FAIL: $(cat "$report/deadline" 2> /dev/null || echo 'the system ended before its checks did')" > "$out/result"
+  # Only kit/lib knows that a failure is none that the test has to stop for.
+  [[ $(< "$out/result") == PASS* || -e $out/goes-on ]] || finish FAIL
+  # After an update that was cut off, and after the last, from slot B.
+  if [[ $task == *cut* ]]; then
+    rm -rf /next
+    look=$out/next-start.txt
+    disk=$(/kit/test-disk attach 2>> "$look") && found=$(/kit/boot-disk unpack "$disk" /next 2>> "$look" | tail -n 1)
+    cat "$look"
+    echo "the disk starts ${found:-nothing}, kernel $(cat /next/kernel 2> /dev/null), arguments $(cat /next/cmdline 2> /dev/null)" >> "$look"
+    if [[ ${found:-} != A ]]; then
+      outcome=$(< "$out/result")
+      { [[ $outcome == PASS* ]] || echo "$outcome"; echo "FAIL: after this step's update, the disk starts '${found:-}', not A"; } > "$out/result"
+      finish FAIL
+    fi
+  fi
+fi
+[[ $starts == [1-9] ]] || finish "STOPPED: how many starts there are could not be read"
+(( step < starts )) || finish "PASS"
+/kit/storage-guard /sys /proc || finish "STOPPED: this Mac's own storage could be reached"
+
+read -r expected task <<< "${plan[step]}"
+echo "$(( step + 1 ))" > /kit/step
+rm -f "$report/deadline"
+out=$report/$(( step + 1 ))-$task
+mkdir -p "$out"
+rm -rf /next
+disk=$(/kit/test-disk attach) || { echo "FAIL: the test disk did not come back" > "$out/result"; finish FAIL; }
+sfdisk -J "$disk" > "$out/disk.json"
+found=$(/kit/boot-disk unpack "$disk" /next | tail -n 1)
+if [[ $found != "$expected" ]]; then
+  echo "FAIL: the disk starts '$found', not $expected" > "$out/result"
+  finish FAIL
+fi
+# (tests/kit-boot, without a Mac, says that its kernel is another.)
+if [[ ! -e /kit/other-kernel && $(< /next/kernel) != "$(uname -r)" ]]; then
+  echo "FAIL: $found has the kernel $(< /next/kernel), but the kit runs $(uname -r)" > "$out/result"
+  finish FAIL
+fi
+
+# The test disk's ESP in the device tree, where m1n1 names the real one.
+chosen=/sys/firmware/devicetree/base/chosen
+if ! mountpoint -q "$chosen"; then
+  mkdir -p /chosen
+  mount -t tmpfs tmpfs /chosen
+  cp -r "$chosen/." /chosen/
+  for name in asahi aurora; do printf '%s\0' "$(< /kit/esp-uuid)" > "/chosen/$name,efi-system-partition"; done
+  mount --move /chosen "$chosen"
+fi
+
+# What the kit adds to the system it starts, all of it in /run: the test disk
+# holds only what an installation does.
+{ /kit/fill-run /next/run "$expected" "$(argument audio)" && { [[ -z $(argument report) ]] || cp -a /kit/run-report/. /next/run/; }; } || { echo "FAIL: the kit's own files are not in place" > "$out/result"; finish FAIL; }
+printf '%s %s\n' "$expected" "$task" > /next/run/kit-task
+# With kit.report= there may be nobody at the Mac: signs of life, and a first
+# boot that waits for its network and then fails. Without iwd its Wi-Fi menu
+# cannot open either when the network goes away later.
+if [[ -n $(argument report) && $expected == firstboot ]]; then ln -s /dev/null /next/run/systemd/system/iwd.service; fi
+# A test disk on USB is the system's here, as a Mac's own is. The layer marks
+# only that one (80-steamos-aurora-internal-disk.rules): it would mount the ext4
+# partitions of this one for Steam, slot B's var too, and an update could not
+# format that.
+if [[ $(< /kit/disk) == usb* ]]; then
+  printf 'SUBSYSTEM=="block", ENV{ID_PART_TABLE_UUID}=="%s", ENV{UDISKS_SYSTEM}="1", ENV{UDISKS_IGNORE}="1"\n' \
+    "$(jq -r '.partitiontable.id | ascii_downcase' "$out/disk.json")" > /next/run/udev/rules.d/80-aurora-kit-disk.rules
+fi
+# The watchdog in systemd's hands, for its restart too.
+sed -i 's/$/ systemd.watchdog_sec=60/' /next/cmdline
+echo "Starting $found from the test disk ($task)"
+release
+echo "aurora-kit: step $(< /kit/step) begins" > /dev/kmsg    # (kit/own-journal)
+exec /kit/boot-disk enter /next /:/run/initramfs

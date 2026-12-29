@@ -48,6 +48,13 @@ jobs:
       - name: The partitions' names in the initramfs
         # As root: Ubuntu lets no other user mount in a namespace of its own.
         run: sudo tools/test-partsets
+      - name: The slots' GRUB
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q dosfstools grub-emu mtools util-linux > /dev/null
+          tools/test-boot-menu
+      - name: The Mac's name and time zone
+        run: tools/test-mac-settings
 
   layer:
     runs-on: ubuntu-24.04-arm
@@ -159,6 +166,10 @@ jobs:
               openssl pkeyutl -verify -pubin -inkey /work/layer/layer-key.pub -rawin \
                 -in /work/layer/layer.json -sigfile /work/layer/layer.json.sig'
           { echo '### Layer'; echo; echo 'Signed with a throwaway key.'; echo '```'; cat "$WORK/layer/layer.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Every slot keeps its own layer
+        run: |
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder tools/test-slot-layers /work/rootfs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: layer

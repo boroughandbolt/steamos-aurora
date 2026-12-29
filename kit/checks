@@ -1,0 +1,294 @@
+#!/bin/bash
+# The kit's checks of the installed SteamOS, run in it as root once it starts.
+# What must hold gets a line in the step's result when it does not; everything
+# else that helps to read a failure is only kept.
+export PATH=/usr/bin
+# shellcheck source=lib
+source /run/initramfs/kit/lib
+cd "$out" || exit 1
+other=B
+[[ $slot == A ]] || other=A
+# First, so that the report has it whatever else fails.
+if links=$(bash "$kit/partsets" partsets.txt); then pass "$links"; else fail "$links"; fi
+before=${#failures[@]}
+
+# Game Mode starts only after these found nothing (sound-gate; before it, in a
+# kit with --audio, sound). Without that, there is no Game Mode to check.
+gates=(sound-gate)
+[[ $(argument audio) != 1 ]] || gates=(sound-card sound-gate)
+for gate in "${gates[@]}"; do
+  if [[ ! -e $out/$gate-failures.txt ]]; then stop "there is no result of the $gate check"; continue; fi
+  while read -r line; do [[ -z $line ]] || stop "$line"; done < "$out/$gate-failures.txt" || stop "the result of the $gate check could not be read"
+done
+if (( ${#failures[@]} > before )); then finish_step; exit; fi
+# Without a screen Game Mode did not start (kit/screen), and nothing here looks
+# for it, for the session it would have, or for a person who sees something.
+no_screen=
+if [[ -e /run/kit-no-screen ]]; then no_screen=1; fi
+case $(cat screen.txt) in
+  'screen: '*) pass "$(< screen.txt)" ;;
+  'no screen: '*) ;;
+  FAIL*) fail "$(sed 's/^FAIL //' screen.txt)" ;;
+  *) fail "whether there is a screen is not known" ;;
+esac
+
+# What needs a Mac: Game Mode on its screen, its GPU and its sound.
+hardware() {
+  local late
+  if [[ -n $no_screen ]]; then
+    skip "Game Mode (no screen)"
+    late=$(bash "$kit/screen" connected)
+    [[ -z $late ]] || fail "a screen came too late for Game Mode: ${late//$'\n'/ }"
+  fi
+  [[ ! -e $kit/other-kernel ]] || return 0
+  [[ -n $no_screen ]] || session
+  graphics
+  sound ''
+  results peripherals check "$out/peripherals" "$kit/firmware.cpio"
+  if [[ $task == checks && -z $no_screen ]]; then
+    # A size the panel does not take could stop the Mac: what there is, first.
+    send_report "$(< "$kit/step")-$task-before-sizes"
+    panel sizes
+    panel keys
+  fi
+}
+
+# A MacBook's screen and keyboard. A Mac without them only gets a note.
+panel() { results panel "$1" "$out/panel" "${@:2}"; }
+
+# A script of the kit that prints "ok ...", "FAIL ...", "skip ..." and "note ..."
+# lines, and ends with exit status 0 whatever it found: one that dies halfway
+# would otherwise pass for one that found nothing.
+results() { # SCRIPT ARGUMENT...
+  local word rest status=
+  while read -r word rest; do
+    case $word in
+      ok) pass "$rest" ;;
+      FAIL) fail "$rest" ;;
+      skip) skip "$rest" ;;
+      ended) status=$rest ;;
+      *) note "$rest" ;;
+    esac
+  done < <(bash "$kit/$1" "${@:2}" 2>> "$1-errors.txt"; echo "ended $?")
+  [[ $status == 0 ]] || fail "kit/$1 $2 broke off, exit status ${status:-unknown} ($1-errors.txt)"
+}
+# One about updates, which prints only what is wrong. When it dies, that may be
+# nothing.
+complaints() { # WHAT SCRIPT ARGUMENT...
+  local lines status=0
+  lines=$(bash "$kit/$2" "${@:3}" 2>&1) || status=$?
+  [[ $status == 0 || -n $lines ]] || lines="kit/$2 broke off, exit status $status"
+  [[ -z $lines ]] || stop "$1: ${lines//$'\n'/; }"
+}
+
+session() {
+  local line crashes
+  # Game Mode: gamescope on the screen and Steam's client in it.
+  for _ in $(seq 180); do
+    pgrep -x gamescope > /dev/null && pgrep -x steam > /dev/null && break
+    pgrep -f gamescope-wl > /dev/null && pgrep -x steam > /dev/null && break
+    sleep 1
+  done
+  sleep "$(( $(argument settle) + 60 ))"
+  as_user systemctl --user --no-pager status > user-units.txt 2>&1
+  as_user systemctl --user --failed --no-legend > user-failed.txt 2>&1
+  # (As root, who can read it wherever the journal is kept.)
+  bash "$kit/own-journal" _UID=1000 > user-journal.txt 2>&1 || fail "the session's journal could not be read (user-journal.txt)"
+  grep -q gamescope user-journal.txt || fail "the session's journal has nothing of gamescope's (user-journal.txt)"
+  if as_user systemctl --user is-active --quiet gamescope-session.service; then pass "Game Mode runs"; else fail "Game Mode's gamescope-session is not running"; fi
+  pgrep -x steam > /dev/null && pass "Steam runs" || fail "Steam is not running"
+  while read -r line; do fail "gamescope: ${line#*drm: }"; done < <(grep -F 'The driver refused' user-journal.txt)
+  # Of this start: kit/start writes this file right before it.
+  crashes=$(coredumpctl --no-pager --no-legend --since "@$(stat -c %Y /run/kit-task)" list 2>&1) || [[ $crashes == *'No coredumps found'* ]] || fail "crashes could not be listed (coredumps.txt)"
+  echo "$crashes" > coredumps.txt
+  if grep -qE 'gamescope|steam|Xwayland|FEX' coredumps.txt; then fail "a program of Game Mode crashed (coredumps.txt)"; fi
+  # What is on the screen, for the report.
+  as_user env GAMESCOPE_WAYLAND_DISPLAY=gamescope-0 gamescopectl screenshot "/run/user/1000/kit.png" > /dev/null 2>&1; sleep 3
+  cp /run/user/1000/kit.png screen.png 2> /dev/null
+}
+
+graphics() {
+  ls -l /dev/dri > graphics.txt 2>&1
+  for tool in 'vulkaninfo --summary' 'glxinfo -B'; do echo "== $tool"; as_user $tool; done >> graphics.txt 2>&1
+  if ! compgen -G '/dev/dri/renderD*' > /dev/null; then fail "no GPU driver (no render node)"; fi
+  # (Faults: kit/lib's kernel_check, in every step.)
+  dmesg | grep -iE 'asahi|agx|drm|dcp' > graphics-kernel.txt
+}
+
+sound() {
+  # Steam runs by now. What it plays must have nowhere to go, in every kit.
+  { cat /proc/asound/cards /proc/asound/pcm; ls -l /dev/snd; as_user wpctl status; as_user pw-dump; } > "sound$1.txt" 2>&1
+  local before=${#failures[@]}
+  if [[ -n $no_screen ]]; then    # and with no session, no PipeWire
+    closed_to_user
+    (( ${#failures[@]} > before )) || pass "no sound device is open to the session's user"
+    return
+  fi
+  silent
+  if as_user systemctl --user is-active --quiet pipewire.service wireplumber.service; then pass "PipeWire and WirePlumber run"; else fail "PipeWire or WirePlumber is not running"; fi
+  (( ${#failures[@]} > before )) || pass "no sound can leave the Mac"
+}
+
+slot_checks() {
+  bash /run/initramfs/kit/slot-checks "$out"
+  local checks=$out/$slot/checks.txt line
+  local lines=("slot: $slot, kernel $(uname -r)" "hostname: aurora-test" "time zone: Europe/Brussels" "keyboard: the Mac's keys" "frame mounts: masked" "start: confirmed" "esp: writable"
+    "steam client: loads")
+  # A layer without its compiled packages, which only a test without a Mac may
+  # have, has no FEX.
+  [[ -e $kit/other-kernel && ! -e /usr/share/steam/compatibilitytools.d/fex-aurora/usr/bin/FEX ]] \
+    || lines+=("fex: runs x86_64" "steam launcher: x86 runtime through FEX"
+      "steam fex app: aurora fex" "steam default tool: proton experimental arm64" "steam proton: aurora fex dlls")
+  for line in "${lines[@]}"; do
+    grep -qxF -- "$line" "$checks" && pass "$line" || fail "slot $slot lacks '$line'"
+  done
+  # (The update marked it.)
+  if [[ $slot == B ]]; then
+    [[ -e /usr/lib/steamos-aurora/kit-updated && -e /var/boot/steamos-aurora/layer/kit-updated ]] \
+      && pass "slot B has its own layer" || fail "slot B does not run the layer it got with the update"
+  fi
+}
+
+# Whatever failed since the start and does not have a reason to in the kit's list.
+failed_units() {
+  local when=always unit rest name condition reason why before=${#failures[@]}
+  [[ -s $kit/firmware.cpio ]] || when='always|no-firmware'
+  systemctl --failed --no-legend --plain > failed-units.txt 2>&1 || fail "the system's units could not be listed"
+  [[ -n $no_screen ]] || for _ in $(seq 20); do as_user systemctl --user is-active --quiet default.target && break; sleep 1; done
+  if [[ -z $no_screen ]] && ! as_user systemctl --user --failed --no-legend --plain >> failed-units.txt 2>&1; then fail "the session's units could not be listed"; fi
+  while read -r unit rest; do
+    why=''
+    while read -r name condition reason; do
+      if [[ $name == "$unit" && $condition =~ ^($when)$ ]]; then why=$reason; fi
+    done < <(cat "$kit/failed-units" "$kit/other-kernel" 2> /dev/null)
+    if [[ -n $why ]]; then pass "$unit failed, as expected: $why"; else fail "$unit failed (failed-units.txt)"; fi
+  done < failed-units.txt || fail "the failed units could not be read"
+  (( ${#failures[@]} > before )) || pass "no other unit failed"
+}
+
+# A test disk on USB is the system's here (kit/start). Steam's rule for USB
+# drives (99-steamos-aurora-automount.rules) must not start for its partitions:
+# it would mount those that are ext4.
+usb_disk() {
+  local node names journal mounts before=${#failures[@]}
+  case $(< "$kit/disk") in
+    ram*) return ;;
+    usb*) ;;
+    *) fail "what the test disk is could not be read"; return ;;
+  esac
+  names=$(jq -r '.partitiontable.partitions[].node | sub("^/dev/"; "")' disk.json)
+  journal=$(bash "$kit/own-journal" -o short-precise) && [[ -n $journal ]] || fail "the journal could not be read"
+  mounts=$(findmnt -rvno SOURCE,TARGET) && [[ -n $mounts ]] || fail "what is mounted could not be read"
+  { lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL,MOUNTPOINTS "$(jq -r .partitiontable.device disk.json)"
+    printf '%s\n' "$mounts" "$journal" | grep -E 'block-device-event|steamos-automount|udisks|/run/media/'; } > usb-disk.txt 2>&1
+  [[ -n $names ]] || fail "the test disk's partitions could not be checked"
+  for node in $names; do
+    udevadm info -q property "/dev/$node" | grep -qx UDISKS_SYSTEM=1 || fail "udev does not know $node as the system's"
+    ! grep -qE "block-device-event\.sh add $node\.?\$" usb-disk.txt || fail "Steam's rule for USB drives started for $node (usb-disk.txt)"
+    [[ $'\n'$mounts != *$'\n'"/dev/$node /run/media/"* ]] || fail "$node is mounted below /run/media (usb-disk.txt)"
+  done
+  (( ${#failures[@]} > before )) || pass "Steam's rule for USB drives left the test disk alone"
+}
+
+# Updates that must be refused before they change anything of the other slot.
+refused_updates() { # CASE...
+  local before=${#failures[@]}
+  complaints "updates that must be refused ($*)" slot-refused "$out/refused" "$(rauc_url)" "$@"
+  (( ${#failures[@]} > before )) || pass "refused updates left the other slot as it was ($*)"
+}
+# SteamOS says some seconds after a start that it worked.
+confirmed() {
+  local env
+  for _ in $(seq 120); do
+    env=$(< /efi/EFI/steamos/grubenv) && [[ -n $env && $env != *tries=* ]] && return
+    sleep 1
+  done
+  fail "SteamOS did not confirm this start"
+}
+
+# An update that is stopped while it writes slot B (MOMENT writing), or when all
+# of slot B is written but its starts are not given back yet (starts). SteamOS's
+# updater is killed, which leaves it no time to clean up. A loss of power is
+# more than that: what the disk had not written yet would be gone too. Slot B
+# can't start any more, and the next start is slot A's (kit/start looks at the
+# disk for that).
+cut_update() { # MOMENT
+  complaints "a cut-off update" slot-cut "$out/cut" "$(rauc_url)" "$1" systemctl kill --signal=KILL rauc.service
+  grep -qx 'rauc exit [1-9][0-9]*' cut/rauc.txt || stop "the update that was cut off does not say that it failed (cut/rauc.txt)"
+  if [[ $(cat cut/starts.txt) == tries=3 ]]; then pass "the update that was cut off ($1) left slot B no starts"
+  else stop "after a cut-off update, slot B's count of starts says '$(cat cut/starts.txt)'"; fi
+}
+
+rauc_url() {
+  # From where the first boot got SteamOS: Valve, or the mirror it was given.
+  local release mirror
+  release=$(bash -c 'source /run/initramfs/kit/release && echo "$BUNDLE_URL"')
+  mirror=$(argument mirror)
+  if [[ -n $mirror ]]; then echo "$mirror/${release#https://*/}"; else echo "$release"; fi
+}
+
+case $task in
+  checks|checks-and-cut|checks-after-cuts)
+    slot_checks
+    hardware
+    # Time for a person at the Mac: Steam's sign-in and the games in the runbook.
+    hold=$(( $(argument hold) + 0 ))
+    if [[ $task == checks && -z $no_screen ]] && (( hold )); then
+      echo "kit: holding for $hold minutes, or until /run/kit-continue exists"
+      # On a MacBook at the smallest size, with a note of what the brightness
+      # keys do. With kit.sleep= it sleeps after two minutes, until someone
+      # wakes it.
+      bash "$kit/peripherals" count "$out/peripherals"
+      panel save
+      bash "$kit/panel" watch "$out/panel" 2>> panel-errors.txt &
+      watcher=$!
+      if [[ -n $(argument sleep) ]]; then
+        sleep 120
+        send_report "$(< "$kit/step")-$task-before-sleep"
+        panel sleep "$(argument sleep)"
+      fi
+      for (( i = 0; i < hold * 6; i++ )); do [[ -e /run/kit-continue ]] && break; sleep 10; done
+      kill "$watcher"
+      panel person
+      results peripherals used "$out/peripherals"
+      bash /run/initramfs/kit/games > games.txt 2>&1
+      [[ -e $kit/other-kernel ]] || sound -after-games
+    fi
+    failed_units
+    # The next start is with a size saved.
+    if [[ $task == checks && -z $no_screen && ! -e $kit/other-kernel ]]; then panel save; fi
+    case $task in
+      checks-and-cut) cut_update writing ;;
+      # A refused update must leave nothing behind that stops the next one, in
+      # the same start.
+      checks-after-cuts) refused_updates mounted complete ;;
+    esac ;;
+  # Slot A started by itself after the first cut. Slot B's GRUB is whole this time.
+  cut-before-starts)
+    slot_checks
+    failed_units
+    cut_update starts ;;
+  update)
+    confirmed
+    bash /run/initramfs/kit/slot-update "$out" "$(rauc_url)"
+    grep -qx 'rauc exit 0' rauc.txt || stop "the update failed (rauc.txt, rauc-journal.txt)"
+    [[ $(tail -n 1 bootconf.txt) == "$other" ]] || stop "after the update, SteamOS does not start slot $other (bootconf.txt)"
+    [[ $(cat starts.txt) == all ]] || stop "after the update, slot B's count of starts says '$(cat starts.txt)'"
+    # At the restart SteamOS copies this slot's /var over slot B's once more. Both
+    # have the same layer, so slot B's gets a mark to know it by.
+    mount /dev/disk/by-partsets/B/var /mnt \
+      && touch /mnt/boot/steamos-aurora/extension/usr/lib/steamos-aurora/kit-updated /mnt/boot/steamos-aurora/layer/kit-updated \
+      || stop "slot B's layer is not in its /var/boot"
+    umount /mnt
+    [[ -e $kit/other-kernel ]] || { sound ''; [[ -n $no_screen ]] || panel saved; }
+    failed_units ;;
+  checks-and-back)
+    slot_checks
+    hardware
+    refused_updates no-layer mounted no-count
+    failed_units
+    steamos-bootconf --image "$other" set-mode reboot || fail "slot $other could not be asked for" ;;
+  *) stop "no task $task" ;;
+esac
+usb_disk
+finish_step
