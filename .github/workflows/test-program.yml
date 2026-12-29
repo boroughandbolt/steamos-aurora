@@ -1,0 +1,32 @@
+name: Test program
+# Builds the small program in test/ with the compiler Aurora's Proton uses.
+on:
+  push:
+    branches: [wine-test]
+    paths: ['test/**', '.github/workflows/test-program.yml']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  MINGW: https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-ubuntu-22.04-aarch64.tar.xz
+  MINGW_SHA256: 6d9442ead9ace3b3e4c3389bfef69f93f873305e0705e6cc60978ac895320872
+jobs:
+  program:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          curl -fsSL --retry 4 -o mingw.tar.xz "$MINGW"
+          echo "$MINGW_SHA256  mingw.tar.xz" | sha256sum -c -
+          mkdir mingw && tar -xf mingw.tar.xz -C mingw --strip-components=1
+          PATH="$PWD/mingw/bin:$PATH" bash test/build.sh out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: iat-test
+          path: out

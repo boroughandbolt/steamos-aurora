@@ -6,7 +6,6 @@
 void *x64_slot(int);
 int x64_once(void), x64_last_error(void), x64_stricmp(const char *, const char *);
 __declspec(dllimport) int add_x64(int, int);
-BOOLEAN NTAPI RtlIsEcCode(const void *);
 
 static int failed;
 
@@ -31,7 +30,7 @@ int main(void)
         GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, ptr, &mod);
         if (!mod || !GetModuleFileNameA(mod, path, sizeof(path))) strcpy(path, "?");
         printf("     %-24s -> %s, %s code\n", names[i], strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path,
-               RtlIsEcCode(ptr) ? "ARM64EC" : "x64");
+               RtlIsEcCode((DWORD64)ptr) ? "ARM64EC" : "x64");
     }
     fflush(stdout);
 
