@@ -1,0 +1,3 @@
+# The kernel package the layer takes instead of the [aurora] snapshot's: a release
+# of this repository, built by .github/workflows/kernel.yml from kernel/sources.
+# Without the two values the snapshot's own kernel is used.

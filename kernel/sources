@@ -1,0 +1,17 @@
+# The kernel .github/workflows/kernel.yml builds for the layer: Aurora's 7.3.0
+# kernel package (alarm-aurora packages/linux-aurora) at one release, with the
+# source below in place of its own.
+#
+# ALARM_AURORA_COMMIT is testing-20261226.3, whose kernel is 7.3.0-100. Move it,
+# with the source's base, for a newer Aurora kernel.
+ALARM_AURORA_COMMIT=3ac3bc8aab1f94cf21fd6333a2e92d1b263eadce
+ALARM_AURORA_PKGREL=100
+# Aurora's source of that package, and ours: the same with the fixes that
+# https://github.com/boroughandbolt/linux/commits/steamos/7.3 lists on top.
+LINUX_BASE=1ce5def3908e21552866975449f133e45f7e7183
+LINUX_COMMIT=b97a8d9
+LINUX_SHA256=
+# The package's release: Aurora's, and ours after the point.
+PKGREL=100.1
+# Self-tests of the drivers the fixes touch (scripts/ci/apple-kunit.py).
+KUNIT="aurora dcp-topology dcp-display macsmc-hwmon"

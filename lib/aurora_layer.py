@@ -20,6 +20,11 @@ REPOS = {
     'core': ('http://mirror.archlinuxarm.org/aarch64/core', False),
     'extra': ('http://mirror.archlinuxarm.org/aarch64/extra', False),
 }
+# A kernel of this repository's own in place of the snapshot's, when layer/kernel
+# names one (.github/workflows/kernel.yml builds it from kernel/sources).
+KERNEL = dict(line.split('=', 1)
+              for line in (Path(__file__).resolve().parent.parent / 'layer/kernel').read_text().splitlines()
+              if '=' in line and not line.startswith('#'))
 KEYRING = '/etc/pacman.d/gnupg'
 LIBDIRS = ('usr/lib', 'usr/lib/aarch64-linux-gnu')
 
@@ -55,6 +60,11 @@ def database(cache, repo='aurora'):
                 desc = {f.split('\n')[0].strip('%'): f.split('\n')[1:] for f in fields if f.startswith('%')}
                 desc['REPO'] = [repo]
                 packages[desc['NAME'][0]] = desc
+    if repo == 'aurora' and KERNEL:
+        name = KERNEL['KERNEL_URL'].rsplit('/', 1)[1]
+        version = re.fullmatch(r'linux-aurora-(.+)-aarch64\.pkg\.tar\.\w+', name)[1]
+        packages['linux-aurora'] |= {'FILENAME': [name], 'VERSION': [version],
+                                     'SHA256SUM': [KERNEL['KERNEL_SHA256']], 'OWN_URL': [KERNEL['KERNEL_URL']]}
     return packages
 
 
@@ -64,7 +74,7 @@ def package(cache, desc):
     repo = desc['REPO'][0]
     url, signed = REPOS[repo]
     name = desc['FILENAME'][0]
-    path = fetch(f'{url}/{name}', cache / repo / name)
+    path = fetch(desc['OWN_URL'][0] if 'OWN_URL' in desc else f'{url}/{name}', cache / repo / name)
     if not signed:
         verify(fetch(f'{url}/{name}.sig', cache / repo / f'{name}.sig'), path)
     data = path.read_bytes()
