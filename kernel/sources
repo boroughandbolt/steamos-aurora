@@ -12,6 +12,6 @@ LINUX_BASE=1ce5def3908e21552866975449f133e45f7e7183
 LINUX_COMMIT=b97a8d954e14e36d9e4ac7f5cd2002c84e9c267d
 LINUX_SHA256=df03c986b68c87ea40795a3366b8ddc376105f3607bfe64f708ab2731acdc500
 # The package's release: Aurora's, and ours after the point.
-PKGREL=100.1
+PKGREL=100.2
 # Self-tests of the drivers the fixes touch (scripts/ci/apple-kunit.py).
-KUNIT="aurora dcp-topology dcp-display macsmc-hwmon"
+KUNIT="aurora dcp-topology dcp-display macsmc-hwmon arm64-user4k"

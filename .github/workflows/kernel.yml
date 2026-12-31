@@ -97,7 +97,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [aurora, dcp-topology, dcp-display, macsmc-hwmon]
+        suite: [aurora, dcp-topology, dcp-display, macsmc-hwmon, arm64-user4k]
     env:
       LIBCLANG_PATH: /usr/lib/llvm-18/lib
       RUST_VERSION: '1.96.0'
@@ -130,7 +130,15 @@ jobs:
           python3 tools/aurora-bindgen/build.py
       - name: Run ${{ matrix.suite }} on arm64 QEMU
         working-directory: linux
-        run: python3 -I scripts/ci/apple-kunit.py run "${{ matrix.suite }}"
+        run: |
+          set -euo pipefail
+          # apple-kunit.py doesn't list the test of 4K programs yet (Aurora's main does).
+          if [[ "${{ matrix.suite }}" == arm64-user4k ]]; then
+            ./tools/testing/kunit/kunit.py run --arch=arm64 --make_options LLVM=1 --build_dir=.kunit \
+              --kunitconfig=tools/testing/kunit/configs/arm64_user4k_mm_kasan.config --jobs="$(nproc)" --timeout=1800
+          else
+            python3 -I scripts/ci/apple-kunit.py run "${{ matrix.suite }}"
+          fi
 
   publish:
     needs: [package, tests]
