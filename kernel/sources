@@ -9,8 +9,8 @@ ALARM_AURORA_PKGREL=100
 # Aurora's source of that package, and ours: the same with the fixes that
 # https://github.com/boroughandbolt/linux/commits/steamos/7.3 lists on top.
 LINUX_BASE=1ce5def3908e21552866975449f133e45f7e7183
-LINUX_COMMIT=b97a8d954e14e36d9e4ac7f5cd2002c84e9c267d
-LINUX_SHA256=df03c986b68c87ea40795a3366b8ddc376105f3607bfe64f708ab2731acdc500
+LINUX_COMMIT=d11b745d3d4fb8a808de021d9a6f69461a3e0c80
+LINUX_SHA256=059d58a5639574732f40c43c8925f45dcab3bff55ac4633d8c79fcf4a1996728
 # The package's release: Aurora's, and ours after the point.
 PKGREL=100.2
 # Self-tests of the drivers the fixes touch (scripts/ci/apple-kunit.py).
