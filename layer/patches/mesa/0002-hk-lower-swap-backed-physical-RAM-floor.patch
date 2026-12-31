@@ -1,0 +1,284 @@
+From: DjDeveloperr
+Subject: [PATCH] hk: lower swap-backed physical RAM floor and raise zram swap credit
+
+Aurora mesa#4605, merged 2026-12-25, made to fit our Mesa.
+---
+diff -ruN a/src/aurora/vulkan/hk_memory_budget.c b/src/aurora/vulkan/hk_memory_budget.c
+--- a/src/aurora/vulkan/hk_memory_budget.c	2026-12-31 09:50:46.665387057 -0500
++++ b/src/aurora/vulkan/hk_memory_budget.c	2026-12-31 09:50:47.945298020 -0500
+@@ -282,6 +282,12 @@
+    return pct > HK_MEMORY_RESERVE_MIN ? pct : HK_MEMORY_RESERVE_MIN;
+ }
+ 
++static uint64_t
++two_thirds_u64(uint64_t x)
++{
++   return (x / 3) * 2 + ((x % 3) * 2) / 3;
++}
++
+ uint64_t
+ hk_effective_available_memory(uint64_t avail_ram, uint64_t swap_free,
+                               uint64_t total_ram)
+@@ -291,11 +297,11 @@
+    if (swap_free == 0 || avail_ram < floor)
+       return avail_ram;
+ 
+-   uint64_t swap_credit = swap_free / 2;
++   uint64_t swap_credit = two_thirds_u64(swap_free);
+    if (total_ram > 0) {
+       const uint64_t occupied =
+          total_ram > avail_ram ? total_ram - avail_ram : 0;
+-      const uint64_t max_credit = occupied / 2;
++      const uint64_t max_credit = two_thirds_u64(occupied);
+       if (swap_credit > max_credit)
+          swap_credit = max_credit;
+    }
+diff -ruN a/src/aurora/vulkan/hk_memory_budget.h b/src/aurora/vulkan/hk_memory_budget.h
+--- a/src/aurora/vulkan/hk_memory_budget.h	2026-12-31 09:50:46.455386933 -0500
++++ b/src/aurora/vulkan/hk_memory_budget.h	2026-12-31 09:50:47.945330020 -0500
+@@ -9,11 +9,13 @@
+ /* Reserve max(1 GiB, 2% of RAM) of system memory for the kernel and desktop.
+  * Refuse allocations of 1 MiB or more that would dip below this reserve.
+  * When swap or RAM-backed zram is active, withhold swap credit whenever
+- * physical MemAvailable drops below reserve / 8 (128 MiB at the 1 GiB floor).
++ * physical MemAvailable drops below reserve / 64 (16 MiB at the 1 GiB floor,
++ * below Linux kswapd's normal reclaim band on 8 GiB UMA systems while still
++ * protecting against unswappable pinned-RAM exhaustion).
+  */
+ #define HK_MEMORY_RESERVE_MIN        (UINT64_C(1) << 30)
+ #define HK_MEMORY_CHECK_MIN          (UINT64_C(1) << 20)
+-#define HK_MEMORY_PHYSICAL_FLOOR_DIV 8u
++#define HK_MEMORY_PHYSICAL_FLOOR_DIV 64u
+ 
+ /* Return the smallest remaining hard memory limit in the calling process's
+  * cgroup v2 ancestry. The proc paths are arguments so host tests can use a
+@@ -30,10 +32,10 @@
+ 
+ /* Compute effective available memory for UMA GPU budgeting and admission.
+  * Preserves raw avail_ram on swapless hosts (swap_free == 0) or when physical
+- * MemAvailable has dropped below the hard physical RAM floor (reserve / 8).
+- * Otherwise credits at most half of swap_free (accounting for ~2:1 zram
+- * compression overhead) and at most half of currently occupied physical RAM,
+- * so swap credit never over-promises physical RAM. */
++ * MemAvailable has dropped below the hard physical RAM floor (reserve / 64).
++ * Otherwise credits at most two-thirds of swap_free (accounting for ~2.5-3:1
++ * zram compression overhead) and at most two-thirds of currently occupied
++ * physical RAM, so swap credit never over-promises physical RAM. */
+ uint64_t hk_effective_available_memory(uint64_t avail_ram, uint64_t swap_free,
+                                        uint64_t total_ram);
+ 
+diff -ruN a/src/aurora/vulkan/tests/test-hk-memory-budget.c b/src/aurora/vulkan/tests/test-hk-memory-budget.c
+--- a/src/aurora/vulkan/tests/test-hk-memory-budget.c	2026-12-31 09:50:47.695387664 -0500
++++ b/src/aurora/vulkan/tests/test-hk-memory-budget.c	2026-12-31 09:50:47.945382686 -0500
+@@ -361,42 +361,56 @@
+ 
+    /* Swap / RAM-backed zram active: MemAvailable < 1 GiB reserve (e.g. cold
+     * anonymous pages awaiting kswapd under default watermark_scale_factor)
+-    * credits half of SwapFree for ~2:1 zram overhead. */
+-   assert(hk_effective_available_memory(768 * mib, 8 * gib, 16 * gib) ==
++    * credits two-thirds of SwapFree for ~2.5-3:1 zram compression. */
++   assert(hk_effective_available_memory(768 * mib, 6 * gib, 16 * gib) ==
+           768 * mib + 4 * gib);
+-   assert(hk_system_memory_budget_allows(256 * mib, 768 * mib, 8 * gib,
++   assert(hk_system_memory_budget_allows(256 * mib, 768 * mib, 6 * gib,
+                                          16 * gib));
+    assert(hk_system_memory_budget_allows(3 * gib + 768 * mib, 768 * mib,
+-                                         8 * gib, 16 * gib));
++                                         6 * gib, 16 * gib));
+    assert(!hk_system_memory_budget_allows(3 * gib + 768 * mib + 1, 768 * mib,
+-                                          8 * gib, 16 * gib));
++                                          6 * gib, 16 * gib));
+ 
+    /* Nearly exhausted swap still enforces the 1 GiB reserve. */
+-   assert(hk_effective_available_memory(700 * mib, 512 * mib, 16 * gib) ==
++   assert(hk_effective_available_memory(700 * mib, 384 * mib, 16 * gib) ==
+           956 * mib);
+-   assert(!hk_system_memory_budget_allows(mib, 700 * mib, 512 * mib, 16 * gib));
+-   assert(hk_effective_available_memory(700 * mib, gib, 16 * gib) ==
++   assert(!hk_system_memory_budget_allows(mib, 700 * mib, 384 * mib, 16 * gib));
++   assert(hk_effective_available_memory(700 * mib, 768 * mib, 16 * gib) ==
+           1212 * mib);
+-   assert(hk_system_memory_budget_allows(188 * mib, 700 * mib, gib, 16 * gib));
+-   assert(!hk_system_memory_budget_allows(188 * mib + 1, 700 * mib, gib,
++   assert(hk_system_memory_budget_allows(188 * mib, 700 * mib, 768 * mib,
++                                         16 * gib));
++   assert(!hk_system_memory_budget_allows(188 * mib + 1, 700 * mib, 768 * mib,
+                                           16 * gib));
+ 
+-   /* Oversized swap (e.g. 64 GiB swap on 16 GiB RAM) is capped at half of
+-    * currently occupied physical RAM so effective availability never exceeds
++   /* Oversized swap (e.g. 64 GiB swap on 16 GiB RAM) is capped at two-thirds
++    * of currently occupied physical RAM so effective availability never exceeds
+     * total physical RAM. */
++   const uint64_t occ_16g = 16 * gib - 512 * mib;
+    const uint64_t eff_big_swap =
+       hk_effective_available_memory(512 * mib, 64 * gib, 16 * gib);
+-   assert(eff_big_swap == 512 * mib + (16 * gib - 512 * mib) / 2);
++   assert(eff_big_swap ==
++          512 * mib + (occ_16g / 3) * 2 + ((occ_16g % 3) * 2) / 3);
+    assert(eff_big_swap <= 16 * gib);
+    assert(hk_system_memory_budget_allows(eff_big_swap - gib, 512 * mib,
+                                          64 * gib, 16 * gib));
+    assert(!hk_system_memory_budget_allows(eff_big_swap - gib + 1, 512 * mib,
+                                           64 * gib, 16 * gib));
+ 
+-   /* Hard physical RAM floor (reserve / 8): critically low MemAvailable
+-    * withholds all swap credit even when gigabytes of swap are free. */
++   /* 8 GiB UMA system with 8 GiB zram swap under heavy Blender-style load:
++    * MemAvailable sits at 32-100 MiB while kswapd maintains wmark_low/high.
++    * Allocations succeed with abundant or partial swap free, and fail once
++    * swap is nearly exhausted or MemAvailable drops below the 16 MiB floor. */
++   const uint64_t ram_8g = 7680 * mib;
++   assert(hk_system_memory_budget_allows(512 * mib, 64 * mib, 8 * gib, ram_8g));
++   assert(hk_system_memory_budget_allows(256 * mib, 32 * mib, 2 * gib, ram_8g));
++   assert(!hk_system_memory_budget_allows(mib, 32 * mib, gib, ram_8g));
++   assert(!hk_system_memory_budget_allows(mib, 16 * mib - 1, 8 * gib, ram_8g));
++
++   /* Hard physical RAM floor (reserve / 64 = 16 MiB at the 1 GiB reserve):
++    * critically low MemAvailable withholds all swap credit even when gigabytes
++    * of swap are free. */
+    const uint64_t floor_16g = gib / HK_MEMORY_PHYSICAL_FLOOR_DIV;
+-   assert(floor_16g == 128 * mib);
++   assert(floor_16g == 16 * mib);
+    assert(hk_effective_available_memory(floor_16g - 1, 16 * gib, 16 * gib) ==
+           floor_16g - 1);
+    assert(hk_effective_available_memory(floor_16g - 1, UINT64_MAX, 16 * gib) ==
+@@ -406,26 +420,26 @@
+    assert(hk_system_memory_budget_allows(HK_MEMORY_CHECK_MIN - 1,
+                                          floor_16g - 1, 16 * gib, 16 * gib));
+    /* At the floor, swap credit applies cleanly. */
+-   assert(hk_effective_available_memory(floor_16g, 8 * gib, 16 * gib) ==
++   assert(hk_effective_available_memory(floor_16g, 6 * gib, 16 * gib) ==
+           floor_16g + 4 * gib);
+-   assert(hk_system_memory_budget_allows(256 * mib, floor_16g, 8 * gib,
++   assert(hk_system_memory_budget_allows(256 * mib, floor_16g, 6 * gib,
+                                          16 * gib));
+ 
+-   /* Above 50 GiB RAM, both the reserve (2%) and the floor (reserve / 8)
++   /* Above 50 GiB RAM, both the reserve (2%) and the floor (reserve / 64)
+     * scale proportionally with total RAM. */
+    const uint64_t reserve_128g = (128 * gib) / 50;
+    const uint64_t floor_128g = reserve_128g / HK_MEMORY_PHYSICAL_FLOOR_DIV;
+-   assert(floor_128g > 128 * mib);
++   assert(floor_128g > 16 * mib);
+    assert(hk_effective_available_memory(floor_128g - 1, 64 * gib, 128 * gib) ==
+           floor_128g - 1);
+    assert(!hk_system_memory_budget_allows(mib, floor_128g - 1, 64 * gib,
+                                           128 * gib));
+-   assert(hk_effective_available_memory(floor_128g, 64 * gib, 128 * gib) ==
++   assert(hk_effective_available_memory(floor_128g, 48 * gib, 128 * gib) ==
+           floor_128g + 32 * gib);
+-   assert(hk_system_memory_budget_allows(gib, floor_128g, 64 * gib, 128 * gib));
++   assert(hk_system_memory_budget_allows(gib, floor_128g, 48 * gib, 128 * gib));
+ 
+    /* Overflow, underflow, total_ram == 0, and avail_ram > total_ram safety. */
+-   assert(hk_effective_available_memory(512 * mib, 8 * gib, 0) ==
++   assert(hk_effective_available_memory(512 * mib, 6 * gib, 0) ==
+           512 * mib + 4 * gib);
+    assert(hk_effective_available_memory(UINT64_MAX, UINT64_MAX, 0) ==
+           UINT64_MAX);
+diff -ruN a/src/aurora/vulkan/tests/test-hk-memory-oom.c b/src/aurora/vulkan/tests/test-hk-memory-oom.c
+--- a/src/aurora/vulkan/tests/test-hk-memory-oom.c	2026-12-31 09:50:47.445387517 -0500
++++ b/src/aurora/vulkan/tests/test-hk-memory-oom.c	2026-12-31 09:50:47.945489770 -0500
+@@ -809,10 +809,10 @@
+    assert(alloc(dev, 64 * MIB, &mem_a) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    assert(budget_headroom(pdev) == 1);
+ 
+-   /* 2. With 8 GiB swap/zram free (4 GiB conservative credit -> 4.75 GiB
+-    * effective -> 3.75 GiB above reserve), 64 MiB is admitted and budget
+-    * reports positive headroom. */
+-   fake_swap_free = 8 * gib;
++   /* 2. With 6 GiB swap/zram free (4 GiB credit -> 4.75 GiB effective ->
++    * 3.75 GiB above reserve), 64 MiB is admitted and budget reports positive
++    * headroom. */
++   fake_swap_free = 6 * gib;
+    pdev->budget_sample.when_ns = 0;
+    const uint64_t expected_headroom =
+       vk_physical_device_heap_budget(3 * gib + 768 * MIB, 0.9f, heap->size, 0);
+@@ -822,12 +822,19 @@
+    assert(meminfo_reads == 1);
+ 
+    /* 3. Swap-backed admissions must NOT populate the 10 ms meminfo cache:
+-    * dropping MemAvailable below the 128 MiB physical floor without advancing
+-    * fake_now_ns must immediately refuse the next allocation and report
+-    * over-budget (heapBudget < heapUsage). */
+-   fake_available = 128 * MIB - 1;
+-   assert(alloc(dev, 64 * MIB, &mem_b) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
++    * MemAvailable at 64 MiB (below the old 128 MiB cliff, typical under active
++    * zram paging on 8 GiB Macs) still admits allocations while swap is free,
++    * and dropping MemAvailable below the 16 MiB physical floor without
++    * advancing fake_now_ns must immediately refuse the next allocation and
++    * report over-budget (heapBudget < heapUsage). */
++   fake_available = 64 * MIB;
++   assert(alloc(dev, 64 * MIB, &mem_b) == VK_SUCCESS);
+    assert(meminfo_reads == 2);
++   hk_FreeMemory(hk_device_to_handle(dev), mem_b, &allocator);
++   agx_bo_cache_evict_all(&dev->dev);
++   fake_available = 16 * MIB - 1;
++   assert(alloc(dev, 64 * MIB, &mem_b) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
++   assert(meminfo_reads == 3);
+    pdev->budget_sample.when_ns = 0;
+    assert(heap_budget(pdev) < *heap->used);
+    assert(heap_budget(pdev) == 1);
+@@ -844,7 +851,7 @@
+     * admission path, then check >= 4 GiB sizes so 32-bit hosts cannot truncate
+     * aligned_size modulo 2^32 into 0 or a small BO. */
+    set_fake_available(768 * MIB);
+-   fake_swap_free = 8 * gib;
++   fake_swap_free = 6 * gib;
+    bo_calls = 0;
+    meminfo_reads = 0;
+    assert(alloc(dev, 3 * gib + 896 * MIB, &mem_b) ==
+diff -ruN a/src/aurora/vulkan/tests/test-hk-uma-heap-sizing.c b/src/aurora/vulkan/tests/test-hk-uma-heap-sizing.c
+--- a/src/aurora/vulkan/tests/test-hk-uma-heap-sizing.c	2026-12-31 09:50:47.139387336 -0500
++++ b/src/aurora/vulkan/tests/test-hk-uma-heap-sizing.c	2026-12-31 09:50:47.945579477 -0500
+@@ -771,8 +771,8 @@
+    assert(heap->size == heap->capacity);
+ 
+    /* With 8 GiB used and MemAvailable = 512 MiB (< 1 GiB reserve), swapless
+-    * budget drops below usage, while 8 GiB free swap/zram provides conservative
+-    * headroom (512 MiB + 4 GiB - 1 GiB = 3.5 GiB -> 90%). */
++    * budget drops below usage, while 6 GiB free swap/zram provides 2/3 credit
++    * (512 MiB + 4 GiB - 1 GiB = 3.5 GiB -> 90%). */
+    usage.used[0] = GIB(8);
+    fake_avail_ram_B = MIB(512);
+    fake_swap_free_B = 0;
+@@ -780,14 +780,16 @@
+    assert(b.heapUsage[0] == GIB(8));
+    assert(b.heapBudget[0] == GIB(8) - MIB(512));
+ 
+-   fake_swap_free_B = GIB(8);
++   fake_swap_free_B = GIB(6);
+    b = query_budget(&pdev);
+    const uint64_t expected_headroom =
+       vk_physical_device_heap_budget(GIB(3) + MIB(512), 0.9f, heap->size, 0);
+    assert(b.heapBudget[0] == GIB(8) + expected_headroom);
+ 
+    /* Physical RAM pressure (avail_ram / 2 <= reserve) must NOT reuse a cached
+-    * budget sample within the 500 us window even when swap credit is large. */
++    * budget sample within the 500 us window even when swap credit is large.
++    * At 64 MiB (below the old 128 MiB cliff), swap credit still applies;
++    * below the 16 MiB physical floor, swap credit is withheld immediately. */
+    unsigned reads_before = mem_reads;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT live = {
+       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+@@ -797,11 +799,17 @@
+       .pNext = &live,
+    };
+    sample_time += 1000; /* Well within 500 us TTL. */
+-   fake_avail_ram_B = MIB(128) - 1;
++   fake_avail_ram_B = MIB(64);
+    hk_GetPhysicalDeviceMemoryProperties2(hk_physical_device_to_handle(&pdev),
+                                          &props);
+    assert(mem_reads == reads_before + 1);
+-   /* Below the 128 MiB physical floor, swap credit is withheld immediately. */
++   assert(live.heapBudget[0] > live.heapUsage[0]);
++
++   sample_time += 1000; /* Still within 500 us TTL. */
++   fake_avail_ram_B = MIB(16) - 1;
++   hk_GetPhysicalDeviceMemoryProperties2(hk_physical_device_to_handle(&pdev),
++                                         &props);
++   assert(mem_reads == reads_before + 2);
+    assert(live.heapBudget[0] < live.heapUsage[0]);
+ 
+    fake_swap_free_B = 0;
